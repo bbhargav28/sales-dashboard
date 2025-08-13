@@ -1,0 +1,21 @@
+{
+  "name": "get-analytics-lambda",
+  "version": "1.0.0",
+  "description": "AWS Lambda function to retrieve sales analytics",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "dependencies": {
+    "aws-sdk": "^2.1691.0"
+  },
+  "keywords": [
+    "aws",
+    "lambda",
+    "sales",
+    "analytics",
+    "dynamodb"
+  ],
+  "author": "",
+  "license": "MIT"
+}

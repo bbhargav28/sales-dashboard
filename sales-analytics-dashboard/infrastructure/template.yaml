@@ -1,0 +1,219 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: 'Real-time Sales Analytics Dashboard - Serverless Infrastructure'
+
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, prod]
+    Description: Environment name
+
+Globals:
+  Function:
+    Timeout: 30
+    Runtime: nodejs18.x
+    Environment:
+      Variables:
+        SALES_TABLE: !Ref SalesTransactionsTable
+        ANALYTICS_TABLE: !Ref SalesAnalyticsTable
+
+Resources:
+  # DynamoDB Tables
+  SalesTransactionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'SalesTransactions-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: transactionId
+          AttributeType: S
+        - AttributeName: date
+          AttributeType: S
+        - AttributeName: timestamp
+          AttributeType: S
+      KeySchema:
+        - AttributeName: transactionId
+          KeyType: HASH
+      GlobalSecondaryIndexes:
+        - IndexName: DateIndex
+          KeySchema:
+            - AttributeName: date
+              KeyType: HASH
+            - AttributeName: timestamp
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: SalesAnalyticsDashboard
+
+  SalesAnalyticsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'SalesAnalytics-${Environment}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: analyticsType
+          AttributeType: S
+        - AttributeName: analyticsKey
+          AttributeType: S
+      KeySchema:
+        - AttributeName: analyticsType
+          KeyType: HASH
+        - AttributeName: analyticsKey
+          KeyType: RANGE
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: SalesAnalyticsDashboard
+
+  # Lambda Functions
+  ProcessSalesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'ProcessSales-${Environment}'
+      CodeUri: ../lambda/process-sales/
+      Handler: index.handler
+      Description: 'Process sales transactions and update analytics'
+      Events:
+        ProcessSalesApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SalesAnalyticsApi
+            Path: /sales
+            Method: post
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SalesTransactionsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SalesAnalyticsTable
+      Tags:
+        Environment: !Ref Environment
+        Project: SalesAnalyticsDashboard
+
+  GetAnalyticsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub 'GetAnalytics-${Environment}'
+      CodeUri: ../lambda/get-analytics/
+      Handler: index.handler
+      Description: 'Retrieve sales analytics data'
+      Events:
+        GetAnalyticsApi:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SalesAnalyticsApi
+            Path: /analytics
+            Method: get
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref SalesTransactionsTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref SalesAnalyticsTable
+      Tags:
+        Environment: !Ref Environment
+        Project: SalesAnalyticsDashboard
+
+  # API Gateway
+  SalesAnalyticsApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub 'SalesAnalyticsApi-${Environment}'
+      StageName: !Ref Environment
+      Cors:
+        AllowMethods: "'GET,POST,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+        AllowOrigin: "'*'"
+      Tags:
+        Environment: !Ref Environment
+        Project: SalesAnalyticsDashboard
+
+  # S3 Bucket for Static Website Hosting
+  DashboardBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'sales-dashboard-${Environment}-${AWS::AccountId}'
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: error.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Project
+          Value: SalesAnalyticsDashboard
+
+  # S3 Bucket Policy for Public Read Access
+  DashboardBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DashboardBucket
+      PolicyDocument:
+        Statement:
+          - Sid: PublicReadGetObject
+            Effect: Allow
+            Principal: '*'
+            Action: 's3:GetObject'
+            Resource: !Sub '${DashboardBucket}/*'
+
+  # CloudWatch Log Groups
+  ProcessSalesLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/ProcessSales-${Environment}'
+      RetentionInDays: 14
+
+  GetAnalyticsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/GetAnalytics-${Environment}'
+      RetentionInDays: 14
+
+Outputs:
+  ApiGatewayUrl:
+    Description: 'API Gateway endpoint URL'
+    Value: !Sub 'https://${SalesAnalyticsApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}'
+    Export:
+      Name: !Sub '${AWS::StackName}-ApiUrl'
+
+  DashboardUrl:
+    Description: 'S3 Static Website URL'
+    Value: !GetAtt DashboardBucket.WebsiteURL
+    Export:
+      Name: !Sub '${AWS::StackName}-DashboardUrl'
+
+  SalesTransactionsTableName:
+    Description: 'Sales Transactions DynamoDB Table Name'
+    Value: !Ref SalesTransactionsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-SalesTable'
+
+  SalesAnalyticsTableName:
+    Description: 'Sales Analytics DynamoDB Table Name'
+    Value: !Ref SalesAnalyticsTable
+    Export:
+      Name: !Sub '${AWS::StackName}-AnalyticsTable'
+
+  ProcessSalesFunctionName:
+    Description: 'Process Sales Lambda Function Name'
+    Value: !Ref ProcessSalesFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-ProcessSalesFunction'
+
+  GetAnalyticsFunctionName:
+    Description: 'Get Analytics Lambda Function Name'
+    Value: !Ref GetAnalyticsFunction
+    Export:
+      Name: !Sub '${AWS::StackName}-GetAnalyticsFunction'
